@@ -1,6 +1,6 @@
 import express from "express";
 import { randomUUID } from "crypto";
-import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient, TrackSource } from "livekit-server-sdk";
 import verifyToken from "../middleware/authMiddleware.js";
 import users from "../Modals/Auth.js";
 
@@ -27,7 +27,14 @@ const getConfig = () => {
   };
 };
 
-const generateToken = async (identity, roomName, isHost = false, participantName = "User") => {
+const generateToken = async (
+  identity,
+  roomName,
+  isHost = false,
+  participantName = "User",
+  allowChat = true,
+  allowScreenShare = true
+) => {
   const { LIVEKIT_API_KEY, LIVEKIT_API_SECRET } = getConfig();
 
   const accessToken = new AccessToken(
@@ -40,17 +47,26 @@ const generateToken = async (identity, roomName, isHost = false, participantName
     }
   );
 
-
   accessToken.addGrant({
     roomJoin: true,
     room: roomName,
     canPublish: true,
     canSubscribe: true,
-    canPublishData: true,
+    canPublishData: isHost || allowChat,
+    canPublishSources: allowScreenShare || isHost
+      ? [
+        TrackSource.CAMERA,
+        TrackSource.MICROPHONE,
+        TrackSource.SCREEN_SHARE,
+        TrackSource.SCREEN_SHARE_AUDIO
+      ]
+      : [
+        TrackSource.CAMERA,
+        TrackSource.MICROPHONE
+      ],
     canUpdateOwnMetadata: !isHost,
     ...(isHost ? { roomAdmin: true } : {})
   });
-
 
   return await accessToken.toJwt();
 };
@@ -58,6 +74,35 @@ const generateToken = async (identity, roomName, isHost = false, participantName
 routes.post("/create", verifyToken, async (req, res) => {
   try {
     const { LIVEKIT_URL, roomService } = getConfig();
+    const invitedUserIds = req.body.invitedUserIds ?? [];
+
+    if (
+      !Array.isArray(invitedUserIds) ||
+      invitedUserIds.length > 9 ||
+      invitedUserIds.some(
+        id => typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid invited users"
+      });
+    }
+
+    const uniqueInvitedIds = [...new Set(invitedUserIds)].filter(
+      id => id !== String(req.user.id)
+    );
+
+    const existingUsers = await users.find({
+      _id: { $in: uniqueInvitedIds }
+    }).select("_id");
+
+    if (existingUsers.length !== uniqueInvitedIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: "One or more invited users do not exist"
+      });
+    }
 
     const user = await users.findById(req.user.id).select("name channelname");
 
@@ -78,6 +123,11 @@ routes.post("/create", verifyToken, async (req, res) => {
       maxParticipants: 10,
       metadata: JSON.stringify({
         hostId: String(req.user.id),
+        invitedUserIds: uniqueInvitedIds,
+        permissions: {
+          allowChat: true,
+          allowScreenShare: true
+        },
         createdAt: new Date().toISOString()
       })
     });
@@ -89,7 +139,7 @@ routes.post("/create", verifyToken, async (req, res) => {
       participantName
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       roomName,
       token,
@@ -99,7 +149,7 @@ routes.post("/create", verifyToken, async (req, res) => {
   } catch (error) {
     console.error("LiveKit room creation error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Unable to create meeting"
     });
@@ -151,6 +201,19 @@ routes.post("/token", verifyToken, async (req, res) => {
 
     const isHost = String(metadata.hostId) === String(req.user.id);
 
+    const invitedUserIds = Array.isArray(metadata.invitedUserIds)
+      ? metadata.invitedUserIds.map(String)
+      : [];
+
+    const isInvited = invitedUserIds.includes(String(req.user.id));
+
+    if (!isHost && !isInvited) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not invited to this meeting"
+      });
+    }
+
     if (metadata.locked && !isHost) {
       return res.status(403).json({
         success: false,
@@ -162,7 +225,7 @@ routes.post("/token", verifyToken, async (req, res) => {
 
     if (
       participants.some(
-        (participant) => participant.identity === req.user.id
+        (participant) => participant.identity === String(req.user.id)
       )
     ) {
       return res.status(409).json({
@@ -189,11 +252,17 @@ routes.post("/token", verifyToken, async (req, res) => {
 
     const participantName = user.channelname || user.name || "User";
 
+    const permissions = metadata.permissions || {};
+    const allowChat = permissions.allowChat !== false;
+    const allowScreenShare = permissions.allowScreenShare !== false;
+
     const token = await generateToken(
       req.user.id,
       roomName,
       isHost,
-      participantName
+      participantName,
+      allowChat,
+      allowScreenShare
     );
 
     res.json({
@@ -286,7 +355,15 @@ routes.post("/moderate", verifyToken, async (req, res) => {
       });
     }
 
-    const allowedActions = ["mute", "unmute", "remove", "lock", "unlock"];
+    const allowedActions = [
+      "mute",
+      "unmute",
+      "remove",
+      "lock",
+      "unlock",
+      "promote",
+      "demote"
+    ];
 
     if (!allowedActions.includes(action)) {
       return res.status(400).json({
@@ -316,13 +393,79 @@ routes.post("/moderate", verifyToken, async (req, res) => {
       });
     }
 
-    if (String(metadata.hostId) !== String(req.user.id)) {
+    const isHost = String(metadata.hostId) === String(req.user.id);
+    const coHosts = Array.isArray(metadata.coHosts)
+      ? metadata.coHosts.map(String)
+      : [];
+    const isCoHost = coHosts.includes(String(req.user.id));
+
+    if (!isHost && !isCoHost) {
       return res.status(403).json({
         success: false,
-        message: "Only the host can moderate this meeting"
+        message: "You do not have moderation permission"
+      });
+    }
+    if (action === "promote" || action === "demote") {
+      if (!isHost) {
+        return res.status(403).json({
+          success: false,
+          message: "Only the host can manage co-hosts"
+        });
+      }
+
+      if (
+        typeof identity !== "string" ||
+        !identity.trim() ||
+        identity === String(metadata.hostId)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid participant"
+        });
+      }
+
+      const participants = await roomService.listParticipants(roomName);
+      const participantExists = participants.some(
+        item => item.identity === identity
+      );
+
+      if (!participantExists) {
+        return res.status(404).json({
+          success: false,
+          message: "Participant not found"
+        });
+      }
+
+      const updatedCoHosts = new Set(coHosts);
+
+      if (action === "promote") {
+        updatedCoHosts.add(identity);
+      } else {
+        updatedCoHosts.delete(identity);
+      }
+
+      metadata.coHosts = Array.from(updatedCoHosts);
+
+      await roomService.updateRoomMetadata(
+        roomName,
+        JSON.stringify(metadata)
+      );
+
+      return res.json({
+        success: true,
+        coHosts: metadata.coHosts,
+        message: action === "promote"
+          ? "Participant promoted to co-host"
+          : "Co-host privileges removed"
       });
     }
 
+    if ((action === "lock" || action === "unlock") && !isHost) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the host can lock or unlock the meeting"
+      });
+    }
     if (action === "lock" || action === "unlock") {
       metadata.locked = action === "lock";
 
@@ -411,6 +554,108 @@ routes.post("/moderate", verifyToken, async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Moderation action failed"
+    });
+  }
+});
+
+routes.post("/permissions", verifyToken, async (req, res) => {
+  try {
+    const { roomName, allowChat, allowScreenShare } = req.body;
+
+    if (
+      typeof roomName !== "string" ||
+      !/^yt-[0-9a-f-]{36}$/i.test(roomName) ||
+      typeof allowChat !== "boolean" ||
+      typeof allowScreenShare !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid meeting permissions"
+      });
+    }
+
+    const { roomService } = getConfig();
+    const rooms = await roomService.listRooms([roomName]);
+
+    if (!rooms.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Meeting not found"
+      });
+    }
+
+    let metadata;
+
+    try {
+      metadata = JSON.parse(rooms[0].metadata || "{}");
+    } catch {
+      return res.status(403).json({
+        success: false,
+        message: "Meeting authorization failed"
+      });
+    }
+
+    if (String(metadata.hostId) !== String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the host can change meeting permissions"
+      });
+    }
+
+    metadata.permissions = {
+      allowChat,
+      allowScreenShare
+    };
+
+    await roomService.updateRoomMetadata(
+      roomName,
+      JSON.stringify(metadata)
+    );
+
+    const participants = await roomService.listParticipants(roomName);
+
+    const canPublishSources = allowScreenShare
+      ? [
+        TrackSource.CAMERA,
+        TrackSource.MICROPHONE,
+        TrackSource.SCREEN_SHARE,
+        TrackSource.SCREEN_SHARE_AUDIO
+      ]
+      : [
+        TrackSource.CAMERA,
+        TrackSource.MICROPHONE
+      ];
+
+    await Promise.all(
+      participants
+        .filter(participant => participant.identity !== String(metadata.hostId))
+        .map(participant =>
+          roomService.updateParticipant(
+            roomName,
+            participant.identity,
+            {
+              permission: {
+                canPublish: true,
+                canSubscribe: true,
+                canPublishData: allowChat,
+                canPublishSources
+              }
+            }
+          )
+        )
+    );
+
+    return res.json({
+      success: true,
+      permissions: metadata.permissions,
+      message: "Meeting permissions updated successfully"
+    });
+  } catch (error) {
+    console.error("Meeting permissions error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update meeting permissions"
     });
   }
 });

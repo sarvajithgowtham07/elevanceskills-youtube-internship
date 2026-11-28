@@ -1,5 +1,5 @@
-
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import {
   login,
   updateprofile,
@@ -11,17 +11,48 @@ import {
   revokeTrustedDevice,
   searchUsers,
   syncVerifiedPhone,
-  updateTrustedDeviceDuration
+  updateTrustedDeviceDuration,
+  uploadChannelImage
 } from "../controllers/auth.js";
 import verifyToken from "../middleware/authMiddleware.js";
 import multer from "multer";
-import { uploadChannelImage } from "../controllers/auth.js";
 
 const routes = express.Router();
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many login attempts. Please try again after 15 minutes."
+  }
+});
+
+const otpVerificationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many OTP verification attempts. Please try again later."
+  }
+});
+
+const otpResendLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many OTP resend requests. Please try again later."
+  }
+});
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: 5 * 1024 * 1024
   },
   fileFilter: (req, file, cb) => {
     if (file.mimetype.startsWith("image/")) {
@@ -29,12 +60,12 @@ const upload = multer({
     } else {
       cb(new Error("Only image files are allowed"));
     }
-  },
+  }
 });
 
-routes.post("/login", login);
-routes.post("/verify-otp", verifyLoginOTP);
-routes.post("/resend-otp", resendLoginOTP);
+routes.post("/login", loginLimiter, login);
+routes.post("/verify-otp", otpVerificationLimiter, verifyLoginOTP);
+routes.post("/resend-otp", otpResendLimiter, resendLoginOTP);
 
 routes.post("/phone/sync", verifyToken, syncVerifiedPhone);
 

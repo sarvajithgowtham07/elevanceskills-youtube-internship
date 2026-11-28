@@ -1,3 +1,4 @@
+
 import livekitroutes from "./routes/livekit.js";
 import express from "express";
 import cors from "cors";
@@ -15,13 +16,14 @@ import historyrroutes from "./routes/history.js";
 import commentroutes from "./routes/comment.js";
 import subscriptionroutes from "./routes/subscription.js";
 import paymentroutes from "./routes/payment.js";
+import users from "./Modals/Auth.js";
 
 dotenv.config();
 
 const app = express();
 const httpServer = http.createServer(app);
 
-app.set("trust proxy", true);
+app.set("trust proxy", 1);
 
 app.use(cors());
 app.use(express.json({ limit: "30mb" }));
@@ -39,28 +41,45 @@ const io = new Server(httpServer, {
 const onlineUsers = new Map();
 const pendingCalls = new Map();
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
+  const token = socket.handshake.auth?.token;
+
+  if (!token) {
+    return next(new Error("Authentication required"));
+  }
+
+  if (!process.env.JWT_SECRET) {
+    return next(new Error("Server authentication configuration error"));
+  }
+
   try {
-    const token = socket.handshake.auth?.token;
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
 
-    if (!token) {
-      return next(new Error("Authentication required"));
-    }
-
-    if (!process.env.JWT_SECRET) {
-      return next(new Error("Server authentication configuration error"));
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    if (!decoded.sub) {
+    if (!decoded.sub || !mongoose.Types.ObjectId.isValid(decoded.sub)) {
       return next(new Error("Invalid authentication token"));
     }
 
-    socket.data.userId = decoded.sub;
+    const user = await users.findById(decoded.sub).select("_id");
+
+    if (!user) {
+      return next(new Error("Account no longer exists"));
+    }
+
+    socket.data.userId = user._id.toString();
     next();
   } catch (error) {
-    next(new Error("Invalid or expired authentication token"));
+    if (
+      error.name === "JsonWebTokenError" ||
+      error.name === "TokenExpiredError" ||
+      error.name === "NotBeforeError"
+    ) {
+      return next(new Error("Invalid or expired authentication token"));
+    }
+
+    console.error("Socket authentication error:", error);
+    next(new Error("Unable to verify authentication"));
   }
 });
 

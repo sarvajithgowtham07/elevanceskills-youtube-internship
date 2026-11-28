@@ -11,7 +11,7 @@ import {
 } from "@livekit/components-react";
 import { useUser } from "@/lib/AuthContext";
 import axiosInstance from "@/lib/axiosinstance";
-import { RoomEvent } from "livekit-client";
+import { RoomEvent, ConnectionState } from "livekit-client";
 
 interface SearchUser {
   _id: string;
@@ -94,6 +94,74 @@ function CameraSwitchButton() {
     </button>
   );
 }
+function formatDuration(totalSeconds: number) {
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  return [hours, minutes, seconds]
+    .map(value => String(value).padStart(2, "0"))
+    .join(":");
+}
+function ConnectionStatusBanner() {
+  const room = useRoomContext();
+  const [connectionState, setConnectionState] = useState<ConnectionState>(room.state);
+  const [showRestored, setShowRestored] = useState(false);
+
+  useEffect(() => {
+    const updateState = (state: ConnectionState) => {
+      setConnectionState(state);
+    };
+
+    const handleReconnecting = () => {
+      setConnectionState(ConnectionState.Reconnecting);
+    };
+
+    const handleReconnected = () => {
+      setConnectionState(ConnectionState.Connected);
+      setShowRestored(true);
+      window.setTimeout(() => setShowRestored(false), 3000);
+    };
+
+    const handleDisconnected = () => {
+      setConnectionState(ConnectionState.Disconnected);
+    };
+
+    room.on(RoomEvent.ConnectionStateChanged, updateState);
+    room.on(RoomEvent.Reconnecting, handleReconnecting);
+    room.on(RoomEvent.Reconnected, handleReconnected);
+    room.on(RoomEvent.Disconnected, handleDisconnected);
+
+    return () => {
+      room.off(RoomEvent.ConnectionStateChanged, updateState);
+      room.off(RoomEvent.Reconnecting, handleReconnecting);
+      room.off(RoomEvent.Reconnected, handleReconnected);
+      room.off(RoomEvent.Disconnected, handleDisconnected);
+    };
+  }, [room]);
+
+  if (
+    connectionState !== ConnectionState.Reconnecting &&
+    !showRestored
+  ) {
+    return null;
+  }
+
+  return (
+    <div
+      className={`absolute left-1/2 top-3 z-50 -translate-x-1/2 rounded-full px-4 py-2 text-sm font-medium shadow-lg ${connectionState === ConnectionState.Reconnecting
+          ? "bg-yellow-600 text-black"
+          : "bg-green-700 text-white"
+        }`}
+      role="status"
+    >
+      {connectionState === ConnectionState.Reconnecting
+        ? "Connection interrupted. Reconnecting..."
+        : "Connection restored"}
+    </div>
+  );
+}
+
 function ParticipantList({
   isHost,
   roomName
@@ -104,21 +172,96 @@ function ParticipantList({
   const participants = useParticipants();
   const activeSpeakers = useSpeakingParticipants();
   const room = useRoomContext();
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const recordingChunksRef = useRef<Blob[]>([]);
+  const [callDuration, setCallDuration] = useState(0);
+  const elapsedRef = useRef(0);
+  const connectedAtRef = useRef<number | null>(null);
   const [locked, setLocked] = useState(false);
+  const [allowScreenShare, setAllowScreenShare] = useState(true);
+  const [allowChat, setAllowChat] = useState(true);
+  const [permissionBusy, setPermissionBusy] = useState(false);
+  const [coHosts, setCoHosts] = useState<string[]>([]);
   const [busyKey, setBusyKey] = useState("");
   const [raisedHands, setRaisedHands] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | null = null;
 
+    const updateDuration = () => {
+      if (connectedAtRef.current !== null) {
+        setCallDuration(
+          elapsedRef.current +
+          Math.floor((Date.now() - connectedAtRef.current) / 1000)
+        );
+      }
+    };
+
+    const startTimer = () => {
+      if (connectedAtRef.current !== null) return;
+
+      connectedAtRef.current = Date.now();
+      interval = setInterval(updateDuration, 1000);
+      updateDuration();
+    };
+
+    const stopTimer = () => {
+      if (connectedAtRef.current !== null) {
+        elapsedRef.current += Math.floor(
+          (Date.now() - connectedAtRef.current) / 1000
+        );
+        connectedAtRef.current = null;
+      }
+
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+
+      setCallDuration(elapsedRef.current);
+    };
+
+    if (room.state === ConnectionState.Connected) {
+      startTimer();
+    }
+
+    room.on(RoomEvent.Connected, startTimer);
+    room.on(RoomEvent.Disconnected, stopTimer);
+
+    return () => {
+      stopTimer();
+      room.off(RoomEvent.Connected, startTimer);
+      room.off(RoomEvent.Disconnected, stopTimer);
+    };
+  }, [room]);
   useEffect(() => {
     const readLocked = () => {
       try {
         const metadata = JSON.parse(room.metadata || "{}");
+
         setLocked(Boolean(metadata.locked));
+        setAllowScreenShare(
+          metadata.permissions?.allowScreenShare !== false
+        );
+        setAllowChat(
+          metadata.permissions?.allowChat !== false
+        );
+        setCoHosts(
+          Array.isArray(metadata.coHosts)
+            ? metadata.coHosts.map(String)
+            : []
+        );
       } catch {
         setLocked(false);
+        setAllowScreenShare(true);
+        setAllowChat(true);
+        setCoHosts([]);
       }
     };
 
@@ -202,8 +345,177 @@ function ParticipantList({
     }
   };
 
+  const startRecording = async () => {
+    if (!isHost || recordingBusy || isRecording) return;
+
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === "undefined") {
+      setNotice({
+        type: "error",
+        text: "Meeting recording is not supported by this browser."
+      });
+      return;
+    }
+
+    try {
+      setRecordingBusy(true);
+      setNotice(null);
+
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { displaySurface: "browser" },
+        audio: true
+      });
+
+      const mimeType = [
+        "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
+        "video/webm"
+      ].find(type => MediaRecorder.isTypeSupported(type));
+
+      if (!mimeType) {
+        stream.getTracks().forEach(track => track.stop());
+        throw new Error("WebM recording is not supported by this browser.");
+      }
+
+      recordingChunksRef.current = [];
+      recordingStreamRef.current = stream;
+
+      const recorder = new MediaRecorder(stream, { mimeType });
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = event => {
+        if (event.data.size > 0) recordingChunksRef.current.push(event.data);
+      };
+
+      recorder.onerror = () => {
+        setNotice({
+          type: "error",
+          text: "A recording error occurred. Please try again."
+        });
+      };
+
+      recorder.onstop = () => {
+        const blob = new Blob(recordingChunksRef.current, { type: mimeType });
+        recordingChunksRef.current = [];
+
+        if (blob.size > 0) {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+          link.href = url;
+          link.download = `yourtube-meeting-${roomName}-${timestamp}.webm`;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          setNotice({
+            type: "success",
+            text: "Recording stopped. Your WebM file has been downloaded."
+          });
+        } else {
+          setNotice({
+            type: "error",
+            text: "The recording was empty. Please check tab audio sharing and try again."
+          });
+        }
+
+        stream.getTracks().forEach(track => track.stop());
+        recordingStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+        setRecordingBusy(false);
+      };
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.addEventListener("ended", () => {
+          if (recorder.state !== "inactive") recorder.stop();
+        }, { once: true });
+      }
+
+      recorder.start(1000);
+      setIsRecording(true);
+      setNotice({
+        type: "success",
+        text: stream.getAudioTracks().length > 0
+          ? "Recording started with tab audio."
+          : "Recording started without audio. Stop and restart with Share tab audio enabled to capture meeting sound."
+      });
+    } catch (error: any) {
+      recordingStreamRef.current?.getTracks().forEach(track => track.stop());
+      recordingStreamRef.current = null;
+      mediaRecorderRef.current = null;
+      setRecordingBusy(false);
+      setIsRecording(false);
+      setNotice({
+        type: "error",
+        text: error?.message || "Unable to start meeting recording."
+      });
+    }
+  };
+
+  const stopRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      setRecordingBusy(true);
+      recorder.stop();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+      } else {
+        recordingStreamRef.current?.getTracks().forEach(track => track.stop());
+      }
+    };
+  }, []);
+
+  const updateMeetingPermission = async (
+    permission: "screenShare" | "chat",
+    enabled: boolean
+  ) => {
+    try {
+      setPermissionBusy(true);
+      setNotice(null);
+
+      const response = await axiosInstance.post("/livekit/permissions", {
+        roomName,
+        allowScreenShare:
+          permission === "screenShare" ? enabled : allowScreenShare,
+        allowChat:
+          permission === "chat" ? enabled : allowChat
+      });
+
+      setAllowScreenShare(response.data.permissions.allowScreenShare);
+      setAllowChat(response.data.permissions.allowChat);
+
+      setNotice({
+        type: "success",
+        text: response.data.message
+      });
+    } catch (error: any) {
+      setNotice({
+        type: "error",
+        text:
+          error?.response?.data?.message ||
+          "Unable to update meeting permissions"
+      });
+    } finally {
+      setPermissionBusy(false);
+    }
+  };
+
   const moderate = async (
-    action: "mute" | "unmute" | "remove" | "lock" | "unlock",
+    action:
+      | "mute"
+      | "unmute"
+      | "remove"
+      | "lock"
+      | "unlock"
+      | "promote"
+      | "demote",
     identity?: string
   ) => {
     const key = `${action}:${identity || "room"}`;
@@ -238,8 +550,13 @@ function ParticipantList({
 
   return (
     <aside className="w-full rounded-xl border border-gray-700 bg-gray-900 p-4 lg:w-[280px] lg:shrink-0">
-      <div className="mb-4 flex items-center justify-between">
-        <h3 className="font-semibold text-white">Participants</h3>
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <div>
+          <h3 className="font-semibold text-white">Participants</h3>
+          <p className="mt-1 text-xs text-gray-400 tabular-nums">
+            ⏱ {formatDuration(callDuration)}
+          </p>
+        </div>
         <span className="rounded-full bg-blue-600/20 px-3 py-1 text-sm text-blue-400">
           {participants.length}
         </span>
@@ -262,6 +579,46 @@ function ParticipantList({
         )
       )}
 
+      {isHost && (
+        <div className="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-800 p-3">
+          <h4 className="text-sm font-semibold text-white">
+            Participant Permissions
+          </h4>
+
+          <button
+            type="button"
+            onClick={() =>
+              updateMeetingPermission("screenShare", !allowScreenShare)
+            }
+            disabled={permissionBusy}
+            className={`w-full rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${allowScreenShare
+                ? "bg-green-700 hover:bg-green-600"
+                : "bg-red-700 hover:bg-red-600"
+              }`}
+          >
+            {allowScreenShare
+              ? "✓ Screen Sharing Allowed"
+              : "✕ Screen Sharing Disabled"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              updateMeetingPermission("chat", !allowChat)
+            }
+            disabled={permissionBusy}
+            className={`w-full rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${allowChat
+                ? "bg-green-700 hover:bg-green-600"
+                : "bg-red-700 hover:bg-red-600"
+              }`}
+          >
+            {allowChat
+              ? "✓ Participant Chat Allowed"
+              : "✕ Participant Chat Disabled"}
+          </button>
+        </div>
+      )}
+
       {!isHost && (
         <button
           type="button"
@@ -275,6 +632,39 @@ function ParticipantList({
             ? "✋ Lower Hand"
             : "✋ Raise Hand"}
         </button>
+      )}
+
+      {isHost && (
+        <div className="mb-4 space-y-2 rounded-lg border border-gray-700 bg-gray-800 p-3">
+          <h4 className="text-sm font-semibold text-white">Meeting Recording</h4>
+          <p className="text-xs text-gray-400">
+            Record this browser tab and download the meeting as a WebM file.
+          </p>
+          {isRecording ? (
+            <button
+              type="button"
+              onClick={stopRecording}
+              disabled={recordingBusy}
+              className="w-full rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-600 disabled:opacity-50"
+            >
+              {recordingBusy ? "Saving recording..." : "■ Stop Recording"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={startRecording}
+              disabled={recordingBusy}
+              className="w-full rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
+            >
+              {recordingBusy ? "Starting..." : "● Start Recording"}
+            </button>
+          )}
+          {isRecording && (
+            <p className="text-xs font-medium text-red-400" role="status">
+              ● Recording in progress
+            </p>
+          )}
+        </div>
       )}
 
       {notice && (
@@ -291,6 +681,9 @@ function ParticipantList({
         {participants.map((participant) => {
           const isYou =
             participant.identity === room.localParticipant.identity;
+          const isCoHost = coHosts.includes(participant.identity);
+          const canModerate =
+            isHost || coHosts.includes(room.localParticipant.identity);
           const isSpeaking = activeSpeakers.some(
             speaker => speaker.identity === participant.identity
           );
@@ -310,6 +703,12 @@ function ParticipantList({
                   <span className="truncate text-sm font-medium text-white">
                     {participant.name || participant.identity}
                   </span>
+
+                  {isCoHost && (
+                    <span className="shrink-0 rounded bg-purple-600/20 px-2 py-0.5 text-xs text-purple-400">
+                      Co-host
+                    </span>
+                  )}
 
                   {raisedHands[participant.identity] && (
                     <span
@@ -333,9 +732,27 @@ function ParticipantList({
                 >
                   {isSpeaking ? "Speaking" : "Not speaking"}
                 </p>
+                {(() => {
+                  const quality = String(participant.connectionQuality).toLowerCase();
 
-                {isHost && !isYou && (
-                  <div className="mt-2 flex gap-2">
+                  const qualityInfo: Record<string, { label: string; color: string }> = {
+                    excellent: { label: "Excellent", color: "text-green-400" },
+                    good: { label: "Good", color: "text-green-400" },
+                    poor: { label: "Poor", color: "text-yellow-400" },
+                    lost: { label: "Disconnected", color: "text-red-400" },
+                    unknown: { label: "Checking...", color: "text-gray-400" }
+                  };
+
+                  const info = qualityInfo[quality] || qualityInfo.unknown;
+
+                  return (
+                    <p className={`mt-1 text-xs ${info.color}`}>
+                      ● Connection: {info.label}
+                    </p>
+                  );
+                })()}
+                {canModerate && !isYou && (
+                  <div className="mt-2 flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() =>
@@ -366,6 +783,22 @@ function ParticipantList({
                     >
                       Remove
                     </button>
+
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          moderate(
+                            isCoHost ? "demote" : "promote",
+                            participant.identity
+                          )
+                        }
+                        disabled={busyKey !== ""}
+                        className="rounded bg-purple-600 px-2 py-1 text-xs font-medium text-white hover:bg-purple-700 disabled:opacity-50"
+                      >
+                        {isCoHost ? "Remove Co-host" : "Make Co-host"}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -413,6 +846,7 @@ export default function VideoCall() {
 
   const [search, setSearch] = useState("");
   const [users, setUsers] = useState<SearchUser[]>([]);
+  const [selectedUsers, setSelectedUsers] = useState<SearchUser[]>([]);
   const [incomingCall, setIncomingCall] = useState<IncomingCall | null>(null);
   const [status, setStatus] = useState("Search for a user or create a meeting.");
   const [loading, setLoading] = useState(false);
@@ -429,12 +863,15 @@ export default function VideoCall() {
     return `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomName)}`;
   }, []);
 
-  const createMeeting = async () => {
+  const createMeeting = async (invitedUserIds: string[] = []) => {
     try {
       setLoading(true);
       setStatus("Creating meeting...");
 
-      const response = await axiosInstance.post("/livekit/create", {});
+      const response = await axiosInstance.post("/livekit/create", {
+        invitedUserIds
+      });
+
       const data = response.data;
 
       const meeting: MeetingConnection = {
@@ -448,6 +885,7 @@ export default function VideoCall() {
       setMeetingId(data.roomName);
       setShareUrl(getMeetingLink(data.roomName));
       roomRef.current = data.roomName;
+      setSelectedUsers([]);
 
       window.history.replaceState(
         {},
@@ -736,6 +1174,23 @@ export default function VideoCall() {
     }
   };
 
+  const addSelectedUser = (selectedUser: SearchUser) => {
+    setSelectedUsers(prev => {
+      if (prev.some(item => item._id === selectedUser._id)) return prev;
+
+      if (prev.length >= 9) {
+        setStatus("You can invite a maximum of 9 participants.");
+        return prev;
+      }
+
+      return [...prev, selectedUser];
+    });
+  };
+
+  const removeSelectedUser = (userId: string) => {
+    setSelectedUsers(prev => prev.filter(item => item._id !== userId));
+  };
+
   const startCall = async (targetUser: SearchUser) => {
     if (!socketRef.current?.connected) {
       setStatus("Calling server is not connected.");
@@ -746,7 +1201,9 @@ export default function VideoCall() {
       setLoading(true);
       setStatus(`Creating a meeting for ${targetUser.name}...`);
 
-      const response = await axiosInstance.post("/livekit/create", {});
+      const response = await axiosInstance.post("/livekit/create", {
+        invitedUserIds: [targetUser._id]
+      });
       const data = response.data;
 
       const meeting: MeetingConnection = {
@@ -874,43 +1331,93 @@ export default function VideoCall() {
               />
 
               <div className="mt-4 space-y-3">
-                {users.map((item) => (
-                  <div
-                    key={item._id}
-                    className="flex items-center justify-between gap-3 bg-gray-800 p-3 rounded-lg"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={item.image || "/default-avatar.png"}
-                        alt=""
-                        className="w-11 h-11 rounded-full object-cover"
-                      />
+                {users.map(item => {
+                  const isSelected = selectedUsers.some(
+                    selected => selected._id === item._id
+                  );
 
-                      <div className="min-w-0">
-                        <p className="font-medium truncate">
-                          {item.name}
-                        </p>
+                  return (
+                    <div
+                      key={item._id}
+                      className="flex items-center justify-between gap-3 bg-gray-800 p-3 rounded-lg"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={item.image || "/default-avatar.png"}
+                          alt=""
+                          className="w-11 h-11 rounded-full object-cover"
+                        />
 
-                        <p className="text-sm text-gray-400 truncate">
-                          {item.channelname || "User"}
-                        </p>
+                        <div className="min-w-0">
+                          <p className="font-medium truncate">{item.name}</p>
+                          <p className="text-sm text-gray-400 truncate">
+                            {item.channelname || "User"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2 shrink-0">
+                        <button
+                          onClick={() => startCall(item)}
+                          disabled={loading || isSelected}
+                          className="bg-red-600 hover:bg-red-700 disabled:opacity-50 px-3 py-2 rounded-lg"
+                        >
+                          Call
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            isSelected
+                              ? removeSelectedUser(item._id)
+                              : addSelectedUser(item)
+                          }
+                          disabled={loading}
+                          className={`px-3 py-2 rounded-lg disabled:opacity-50 ${isSelected
+                            ? "bg-gray-600 hover:bg-gray-700"
+                            : "bg-blue-600 hover:bg-blue-700"
+                            }`}
+                        >
+                          {isSelected ? "Selected" : "Add"}
+                        </button>
                       </div>
                     </div>
-
-                    <button
-                      onClick={() => startCall(item)}
-                      disabled={loading}
-                      className="bg-red-600 hover:bg-red-700 disabled:opacity-50 px-4 py-2 rounded-lg"
-                    >
-                      Call
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {search.trim().length >= 2 && users.length === 0 && (
                   <p className="text-gray-400">No users found.</p>
                 )}
               </div>
+
+              {selectedUsers.length > 0 && (
+                <div className="mt-5">
+                  <div className="flex justify-between items-center mb-3">
+                    <h3 className="font-semibold">Selected Participants</h3>
+                    <span className="text-sm text-gray-400">
+                      {selectedUsers.length}/9
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {selectedUsers.map(item => (
+                      <div
+                        key={item._id}
+                        className="flex items-center justify-between bg-gray-800 rounded-lg p-3"
+                      >
+                        <span className="truncate">{item.name}</span>
+
+                        <button
+                          onClick={() => removeSelectedUser(item._id)}
+                          disabled={loading}
+                          className="text-red-400 hover:text-red-300 px-3"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
 
             <div className="space-y-6">
@@ -924,11 +1431,17 @@ export default function VideoCall() {
                 </p>
 
                 <button
-                  onClick={createMeeting}
+                  onClick={() =>
+                    createMeeting(selectedUsers.map(item => item._id))
+                  }
                   disabled={loading}
                   className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 px-5 py-3 rounded-lg font-semibold"
                 >
-                  {loading ? "Please wait..." : "Create New Meeting"}
+                  {loading
+                    ? "Please wait..."
+                    : selectedUsers.length > 0
+                      ? `Create Group Meeting (${selectedUsers.length} Invited)`
+                      : "Create New Meeting"}
                 </button>
               </section>
 
@@ -995,8 +1508,16 @@ export default function VideoCall() {
                 token={connection.token}
                 serverUrl={connection.serverUrl}
                 connect={true}
-                audio={true}
+                audio={{
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true
+                }}
                 video={true}
+                options={{
+                  adaptiveStream: true,
+                  dynacast: true
+                }}
                 onConnected={() => {
                   setStatus("Connected to YourTube meeting.");
                 }}
@@ -1022,6 +1543,7 @@ export default function VideoCall() {
                 <div className="grid h-full grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
                   <div className="relative min-h-[55vh] overflow-hidden rounded-lg">
                     <VideoConference />
+                    <ConnectionStatusBanner />
                     <CameraSwitchButton />
                   </div>
 

@@ -1,44 +1,62 @@
-
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
+import users from "../Modals/Auth.js";
 
-const verifyToken = (req, res, next) => {
+const verifyToken = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+  if (!authHeader) {
     return res.status(401).json({
-      message: "Authentication required",
+      message: "Authentication required"
     });
   }
 
-  const token = authHeader.split(" ")[1];
+  const [scheme, token, ...extra] = authHeader.split(" ");
 
-  if (!token) {
+  if (scheme !== "Bearer" || !token || extra.length > 0) {
     return res.status(401).json({
-      message: "Authentication token missing",
+      message: "Invalid authorization header"
     });
   }
 
   if (!process.env.JWT_SECRET) {
     console.error("JWT_SECRET is not configured");
     return res.status(500).json({
-      message: "Server authentication configuration error",
+      message: "Server authentication configuration error"
     });
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"]
+    });
 
-    if (!decoded.sub) {
+    if (!decoded.sub || !mongoose.Types.ObjectId.isValid(decoded.sub)) {
       return res.status(401).json({
-        message: "Invalid authentication token",
+        message: "Invalid authentication token"
       });
     }
 
-    req.user = { id: decoded.sub };
+    const user = await users.findById(decoded.sub).select("_id");
+
+    if (!user) {
+      return res.status(401).json({
+        message: "Account no longer exists"
+      });
+    }
+
+    req.user = { id: user._id.toString() };
     next();
   } catch (error) {
-    return res.status(401).json({
-      message: "Invalid or expired authentication token",
+    if (error.name === "JsonWebTokenError" || error.name === "TokenExpiredError" || error.name === "NotBeforeError") {
+      return res.status(401).json({
+        message: "Invalid or expired authentication token"
+      });
+    }
+
+    console.error("Authentication middleware error:", error);
+    return res.status(500).json({
+      message: "Unable to verify authentication"
     });
   }
 };
