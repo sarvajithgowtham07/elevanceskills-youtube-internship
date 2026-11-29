@@ -6,7 +6,7 @@ import {
   saveProgress,
   getProgress,
 } from "../controllers/history.js";
-import verifyToken from "../Middlewares/authMiddleware.js";
+import verifyToken from "../middleware/authMiddleware.js";
 
 const routes = express.Router();
 

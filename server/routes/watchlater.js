@@ -3,7 +3,7 @@ import {
   getallwatchlater,
   handlewatchlater,
 } from "../controllers/watchlater.js";
-import verifyToken from "../Middlewares/authMiddleware.js";
+import verifyToken from "../middleware/authMiddleware.js";
 
 const routes = express.Router();
 
