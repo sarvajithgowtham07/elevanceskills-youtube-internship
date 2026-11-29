@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState, useEffect } from "react";
@@ -107,12 +108,17 @@ export default function HistoryContent() {
                 className="flex-shrink-0"
               >
                 <div className="relative w-40 aspect-video bg-gray-100 rounded overflow-hidden">
-                  <video
-                    src={`${process.env.NEXT_PUBLIC_BACKEND_URL}/${watchedVideo.filepath}`}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                    preload="metadata"
-                    muted
-                  />
+                  {watchedVideo.thumbnail ? (
+                    <img
+                      src={watchedVideo.thumbnail}
+                      alt={watchedVideo.videotitle}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-gray-400 text-xs">
+                      Thumbnail unavailable
+                    </div>
+                  )}
 
                   {progress > 0 && (
                     <div className="absolute bottom-0 left-0 w-full h-1 bg-gray-500/60">
