@@ -12,6 +12,10 @@ const videochema = mongoose.Schema(
       type: String,
       default: ""
     },
+    duration: {
+      type: Number,
+      default: 0
+    },
     filesize: { type: String, required: true },
     videochanel: { type: String, required: true },
     Like: { type: Number, default: 0 },

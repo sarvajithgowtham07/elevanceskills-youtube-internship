@@ -121,6 +121,7 @@ export const uploadvideo = async (req, res) => {
       filepath,
       publicId: uploadedAsset.public_id,
       thumbnail,
+      duration: uploadedAsset.duration || 0,
       filetype: "video/mp4",
       filesize: String(uploadedAsset.bytes),
       videochanel: req.body.videochanel || "Local Videos",

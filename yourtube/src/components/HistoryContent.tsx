@@ -55,6 +55,19 @@ export default function HistoryContent() {
     }
   };
 
+  const formatDuration = (seconds: number) => {
+    const totalSeconds = Math.floor(seconds);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const remainingSeconds = totalSeconds % 60;
+
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
+    }
+
+    return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
+  };
+
   if (loading) {
     return <div>Loading history...</div>;
   }
@@ -118,6 +131,12 @@ export default function HistoryContent() {
                     <div className="w-full h-full flex items-center justify-center text-gray-400 text-xs">
                       Thumbnail unavailable
                     </div>
+                  )}
+
+                  {watchedVideo.duration > 0 && (
+                    <span className="absolute bottom-2 right-2 bg-black/80 text-white text-xs px-1.5 py-0.5 rounded">
+                      {formatDuration(watchedVideo.duration)}
+                    </span>
                   )}
 
                   {progress > 0 && (
