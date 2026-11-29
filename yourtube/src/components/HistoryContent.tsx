@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { formatDistanceToNow } from "date-fns";
 import { MoreVertical, X, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,38 +20,43 @@ export default function HistoryContent() {
   const { user } = useUser();
 
   useEffect(() => {
-    if (user) {
-      loadHistory();
-    } else {
-      setLoading(true);
+    if (!user) {
+      setHistory([]);
+      setLoading(false);
+      return;
     }
+
+    const loadHistory = async () => {
+      setLoading(true);
+
+      try {
+        const response = await axiosInstance.get("/history");
+        setHistory(response.data);
+      } catch (error) {
+        console.error("Error loading history:", error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    void loadHistory();
   }, [user]);
 
-  const loadHistory = async () => {
-    if (!user) return;
-
+  const handleRemoveFromHistory = async (videoId: string) => {
     try {
-      const historyData = await axiosInstance.get(`/history/${user?._id}`);
-      setHistory(historyData.data);
-    } catch (error) {
-      console.error("Error loading history:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-  if (loading) {
-    return <div>Loading history...</div>;
-  }
+      await axiosInstance.delete(`/history/${videoId}`);
 
-  const handleRemoveFromHistory = async (historyId: string) => {
-    try {
-      console.log("Removing from history:", historyId);
-
-      setHistory(history.filter((item) => item._id !== historyId));
+      setHistory((previous) =>
+        previous.filter((item) => item.videoid?._id !== videoId)
+      );
     } catch (error) {
       console.error("Error removing from history:", error);
     }
   };
+
+  if (loading) {
+    return <div>Loading history...</div>;
+  }
 
   if (!user) {
     return (
@@ -77,64 +81,105 @@ export default function HistoryContent() {
       </div>
     );
   }
-  const videos = "/video/vdo.mp4";
+
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
-        <p className="text-sm text-gray-600">{history.length} videos</p>
+        <p className="text-sm text-gray-600">
+          {history.length} videos
+        </p>
       </div>
 
       <div className="space-y-4">
-        {history.map((item) => (
-          <div key={item._id} className="flex gap-4 group">
-            <Link href={`/watch/${item.videoid._id}`} className="flex-shrink-0">
-              <div className="relative w-40 aspect-video bg-gray-100 rounded overflow-hidden">
-                <video
-                  src={`${process.env.BACKEND_URL}/${item.videoid?.filepath}`}
-                  className="object-cover group-hover:scale-105 transition-transform duration-200"
-                />
-              </div>
-            </Link>
+        {history.map((item) => {
+          const watchedVideo = item.videoid;
+          if (!watchedVideo) return null;
 
-            <div className="flex-1 min-w-0">
-              <Link href={`/watch/${item.videoid._id}`}>
-                <h3 className="font-medium text-sm line-clamp-2 group-hover:text-blue-600 mb-1">
-                  {item.videoid.videotitle}
-                </h3>
+          const progress = Math.min(
+            100,
+            Math.max(0, item.completionPercentage || 0)
+          );
+
+          return (
+            <div key={item._id} className="flex gap-4 group">
+              <Link
+                href={`/watch/${watchedVideo._id}`}
+                className="flex-shrink-0"
+              >
+                <div className="relative w-40 aspect-video bg-gray-100 rounded overflow-hidden">
+                  <video
+                    src={`${process.env.NEXT_PUBLIC_BACKEND_URL}/${watchedVideo.filepath}`}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                    preload="metadata"
+                    muted
+                  />
+
+                  {progress > 0 && (
+                    <div className="absolute bottom-0 left-0 w-full h-1 bg-gray-500/60">
+                      <div
+                        className="h-full bg-red-600"
+                        style={{ width: `${progress}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
               </Link>
-              <p className="text-sm text-gray-600">
-                {item.videoid.videochanel}
-              </p>
-              <p className="text-sm text-gray-600">
-                {item.videoid.views.toLocaleString()} views •{" "}
-                {formatDistanceToNow(new Date(item.videoid.createdAt))} ago
-              </p>
-              <p className="text-xs text-gray-500 mt-1">
-                Added {formatDistanceToNow(new Date(item.createdAt))} ago
-              </p>
-            </div>
 
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="opacity-0 group-hover:opacity-100"
-                >
-                  <MoreVertical className="w-4 h-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  onClick={() => handleRemoveFromHistory(item._id)}
-                >
-                  <X className="w-4 h-4 mr-2" />
-                  Remove from watch history
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        ))}
+              <div className="flex-1 min-w-0">
+                <Link href={`/watch/${watchedVideo._id}`}>
+                  <h3 className="font-medium text-sm line-clamp-2 group-hover:text-blue-600 mb-1">
+                    {watchedVideo.videotitle}
+                  </h3>
+                </Link>
+
+                <p className="text-sm text-gray-600">
+                  {watchedVideo.videochanel}
+                </p>
+
+                <p className="text-sm text-gray-600">
+                  {(watchedVideo.views || 0).toLocaleString()} views
+                  {watchedVideo.createdAt &&
+                    ` • ${formatDistanceToNow(new Date(watchedVideo.createdAt))} ago`}
+                </p>
+
+                <p className="text-xs text-gray-500 mt-1">
+                  {item.lastWatchedAt
+                    ? `Watched ${formatDistanceToNow(new Date(item.lastWatchedAt))} ago`
+                    : "Recently watched"}
+                </p>
+
+                {item.completed && (
+                  <p className="text-xs text-green-600 mt-1">
+                    Watched
+                  </p>
+                )}
+              </div>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="opacity-0 group-hover:opacity-100"
+                  >
+                    <MoreVertical className="w-4 h-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() =>
+                      handleRemoveFromHistory(watchedVideo._id)
+                    }
+                  >
+                    <X className="w-4 h-4 mr-2" />
+                    Remove from watch history
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

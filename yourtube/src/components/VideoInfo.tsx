@@ -51,25 +51,19 @@ const VideoInfo = ({ video }: any) => {
 
   const handleLike = async () => {
     if (!user) return;
+
     try {
-      const res = await axiosInstance.post(`/like/${video._id}`, {
-        userId: user?._id,
-      });
-      if (res.data.liked) {
-        if (isLiked) {
-          setlikes((prev: number) => prev - 1);
-          setIsLiked(false);
-        } else {
-          setlikes((prev: number) => prev + 1);
-          setIsLiked(true);
-          if (isDisliked) {
-            setDislikes((prev: number) => prev - 1);
-            setIsDisliked(false);
-          }
-        }
-      }
+      const res = await axiosInstance.post(`/like/${video._id}`);
+
+      const newLikedState = Boolean(res.data.liked);
+
+      setlikes((prev: number) =>
+        Math.max(0, prev + (newLikedState ? 1 : -1))
+      );
+
+      setIsLiked(newLikedState);
     } catch (error) {
-      console.log(error);
+      console.error("Like error:", error);
     }
   };
 

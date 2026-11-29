@@ -20,6 +20,11 @@ const historyschema = mongoose.Schema(
       type: Number,
       default: 0,
     },
+    watchedSeconds: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     duration: {
       type: Number,
       default: 0,

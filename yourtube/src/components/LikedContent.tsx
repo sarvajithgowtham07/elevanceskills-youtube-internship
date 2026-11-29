@@ -30,8 +30,7 @@ export default function LikedVideosContent() {
     if (!user) return;
 
     try {
-      const likedData = await axiosInstance.get(`/like/${user?._id}`);
-
+      const likedData = await axiosInstance.get("/like");
       setLikedVideos(likedData.data);
     } catch (error) {
       console.error("Error loading liked videos:", error);
@@ -44,8 +43,13 @@ export default function LikedVideosContent() {
     if (!user) return;
 
     try {
-      console.log("Unliking video:", videoId, "for user:", user.id);
-      setLikedVideos(likedVideos.filter((item) => item._id !== likedVideoId));
+      const response = await axiosInstance.post(`/like/${videoId}`);
+
+      if (response.data.liked === false) {
+        setLikedVideos((prev) =>
+          prev.filter((item) => item._id !== likedVideoId)
+        );
+      }
     } catch (error) {
       console.error("Error unliking video:", error);
     }

@@ -153,8 +153,6 @@ export default function VideoPlayer({
     resetControlsTimer();
   };
 
-
-
   const loadDownloadQuota = async () => {
     if (!user?._id) return;
 
@@ -257,12 +255,31 @@ export default function VideoPlayer({
 
   const saveProgress = async () => {
     const videoElement = videoRef.current;
-    if (!user?._id || !videoElement || !Number.isFinite(videoElement.duration) || videoElement.duration <= 0) return;
+
+    if (
+      !user?._id ||
+      !videoElement ||
+      !Number.isFinite(videoElement.duration) ||
+      videoElement.duration <= 0 ||
+      videoElement.played.length === 0
+    ) {
+      return;
+    }
+
+    let furthestPosition = 0;
+
+    for (let i = 0; i < videoElement.played.length; i++) {
+      furthestPosition = Math.max(
+        furthestPosition,
+        videoElement.played.end(i)
+      );
+    }
+
+    if (furthestPosition <= 0) return;
 
     try {
       await axiosInstance.put(`/history/progress/${video._id}`, {
-        userId: user._id,
-        currentTime: videoElement.currentTime,
+        currentTime: furthestPosition,
         duration: videoElement.duration,
       });
     } catch (error) {
@@ -279,7 +296,7 @@ export default function VideoPlayer({
     const fetchProgress = async () => {
       try {
         const res = await axiosInstance.get(
-          `/history/progress/${user._id}/${video._id}`
+          `/history/progress/${video._id}`
         );
 
         if (!active) return;
@@ -313,14 +330,14 @@ export default function VideoPlayer({
   }, [user?._id, video._id]);
 
   useEffect(() => {
-    if (!user?._id || !video._id) return;
+    if (!user?._id || !video._id || !isPlaying || isBuffering || watchLimitReached) return;
 
     const interval = setInterval(() => {
       void saveProgress();
     }, 5000);
 
     return () => clearInterval(interval);
-  }, [user?._id, video._id]);
+  }, [user?._id, video._id, isPlaying, isBuffering, watchLimitReached]);
 
   useEffect(() => {
     if (!user?._id || !video._id || !isPlaying || isBuffering || watchLimitReached) return;
@@ -335,6 +352,7 @@ export default function VideoPlayer({
       void sendWatchHeartbeat(false);
     };
   }, [user?._id, video._id, isPlaying, isBuffering, watchLimitReached]);
+
   useEffect(() => {
     return () => {
       if (videoRef.current) {
@@ -346,7 +364,6 @@ export default function VideoPlayer({
       }
     };
   }, []);
-
 
   const handleVideoEnded = () => {
     setIsPlaying(false);
