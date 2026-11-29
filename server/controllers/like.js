@@ -50,3 +50,24 @@ export const handlelike = async (req, res) => {
     await session.endSession();
   }
 };
+
+export const getallLikedVideo = async (req, res) => {
+  const userId = req.user.id;
+
+  try {
+    const likevideo = await like
+      .find({ viewer: userId })
+      .populate({
+        path: "videoid",
+        model: "videofiles"
+      })
+      .exec();
+
+    return res.status(200).json(likevideo);
+  } catch (error) {
+    console.error("Get liked videos error:", error);
+    return res.status(500).json({
+      message: "Something went wrong"
+    });
+  }
+};
