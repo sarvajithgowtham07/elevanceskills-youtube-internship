@@ -1,4 +1,3 @@
-
 import livekitroutes from "./routes/livekit.js";
 import express from "express";
 import cors from "cors";
@@ -25,7 +24,25 @@ const httpServer = http.createServer(app);
 
 app.set("trust proxy", 1);
 
-app.use(cors());
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  "http://localhost:3000"
+].filter(Boolean);
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    return callback(new Error("Not allowed by CORS"));
+  },
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  credentials: true
+};
+
+app.use(cors(corsOptions));
 app.use(express.json({ limit: "30mb" }));
 app.use(express.urlencoded({ limit: "30mb", extended: true }));
 app.use(bodyParser.json());
@@ -33,9 +50,10 @@ app.use("/livekit", livekitroutes);
 
 const io = new Server(httpServer, {
   cors: {
-    origin: process.env.FRONTEND_URL || true,
+    origin: allowedOrigins,
     methods: ["GET", "POST"],
-  },
+    credentials: true
+  }
 });
 
 const onlineUsers = new Map();
@@ -210,17 +228,27 @@ io.on("connection", (socket) => {
   });
 
   socket.on("join-call", ({ roomId } = {}) => {
-    if (
-      typeof roomId !== "string" ||
-      !roomId.trim() ||
-      roomId.length > 128
-    ) {
+    if (typeof roomId !== "string" || !roomId.trim()) {
       return socket.emit("call-error", {
-        message: "Invalid call room",
+        message: "Invalid call room"
       });
     }
 
     const room = roomId.trim();
+
+    const isAuthorized = Array.from(pendingCalls.values()).some(
+      invitation =>
+        invitation.roomId === room &&
+        (invitation.callerUserId === userId ||
+          invitation.targetUserId === userId)
+    );
+
+    if (!isAuthorized && !socket.rooms.has(room)) {
+      return socket.emit("call-error", {
+        message: "You are not authorized to join this call"
+      });
+    }
+
     const existingMembers = Array.from(
       io.sockets.adapter.rooms.get(room) || []
     );
@@ -229,12 +257,12 @@ io.on("connection", (socket) => {
 
     socket.emit("call-joined", {
       roomId: room,
-      participants: existingMembers,
+      participants: existingMembers
     });
 
     socket.to(room).emit("user-joined", {
       userId,
-      socketId: socket.id,
+      socketId: socket.id
     });
   });
 

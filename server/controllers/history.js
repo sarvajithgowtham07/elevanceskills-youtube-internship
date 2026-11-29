@@ -11,7 +11,7 @@ const completionThreshold =
     : 95;
 
 export const handlehistory = async (req, res) => {
-  const { userId } = req.body;
+  const userId = req.user.id;
   const { videoId } = req.params;
 
   try {
@@ -20,8 +20,6 @@ export const handlehistory = async (req, res) => {
       { $set: { lastWatchedAt: new Date() } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
-
-    await video.findByIdAndUpdate(videoId, { $inc: { views: 1 } });
 
     return res.status(200).json({ history: true });
   } catch (error) {
@@ -43,7 +41,8 @@ export const handleview = async (req, res) => {
 };
 
 export const saveProgress = async (req, res) => {
-  const { userId, currentTime, duration } = req.body;
+  const userId = req.user.id;
+  const { currentTime, duration } = req.body;
   const { videoId } = req.params;
 
   try {
@@ -77,7 +76,8 @@ export const saveProgress = async (req, res) => {
 };
 
 export const getProgress = async (req, res) => {
-  const { userId, videoId } = req.params;
+  const userId = req.user.id;
+  const { videoId } = req.params;
 
   try {
     const progress = await history.findOne({
@@ -96,7 +96,7 @@ export const getProgress = async (req, res) => {
 };
 
 export const getallhistoryVideo = async (req, res) => {
-  const { userId } = req.params;
+  const userId = req.user.id;
 
   try {
     const historyvideo = await history

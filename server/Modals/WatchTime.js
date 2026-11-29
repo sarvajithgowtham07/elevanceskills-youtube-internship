@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 const watchTimeSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: "Auth",
+    ref: "user",
     required: true
   },
   dayKey: {

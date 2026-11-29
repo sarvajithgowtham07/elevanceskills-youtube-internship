@@ -7,12 +7,14 @@ const downloadSchema = new mongoose.Schema({
         required: true,
         index: true,
     },
+
     videoId: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: "video",
+        ref: "videofiles",
         required: true,
         index: true,
     },
+
     downloadedAt: {
         type: Date,
         default: Date.now,

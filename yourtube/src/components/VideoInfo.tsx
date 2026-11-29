@@ -32,21 +32,22 @@ const VideoInfo = ({ video }: any) => {
   }, [video]);
 
   useEffect(() => {
-    const handleviews = async () => {
-      if (user) {
-        try {
-          return await axiosInstance.post(`/history/${video._id}`, {
-            userId: user?._id,
-          });
-        } catch (error) {
-          return console.log(error);
+    const handleViews = async () => {
+      if (!video?._id) return;
+
+      try {
+        await axiosInstance.post(`/history/views/${video._id}`);
+
+        if (user) {
+          await axiosInstance.post(`/history/${video._id}`);
         }
-      } else {
-        return await axiosInstance.post(`/history/views/${video?._id}`);
+      } catch (error) {
+        console.error("Error updating video views:", error);
       }
     };
-    handleviews();
-  }, [user]);
+
+    handleViews();
+  }, [video?._id, user]);
 
   const handleLike = async () => {
     if (!user) return;
@@ -252,9 +253,8 @@ const VideoInfo = ({ video }: any) => {
         </div>
 
         <div
-          className={`text-sm whitespace-pre-wrap break-words ${
-            showFullDescription ? "" : "line-clamp-3"
-          }`}
+          className={`text-sm whitespace-pre-wrap break-words ${showFullDescription ? "" : "line-clamp-3"
+            }`}
         >
           {description || "No description added for this video."}
         </div>

@@ -1,4 +1,3 @@
-
 import path from "path";
 import mongoose from "mongoose";
 import { Readable } from "stream";
@@ -7,6 +6,7 @@ import video from "../Modals/video.js";
 import Subscription from "../Modals/Subscription.js";
 import Download from "../Modals/Download.js";
 import DownloadQuota from "../Modals/DownloadQuota.js";
+import DownloadReservation from "../Modals/DownloadReservation.js";
 import downloadLimits from "../utils/downloadLimits.js";
 
 const getPeriodKeys = (date) => {
@@ -70,10 +70,48 @@ const releaseQuota = async (quotaId) => {
   );
 };
 
+const acquireReservation = async (userId, videoId, now) => {
+  const filter = {
+    userId,
+    videoId,
+    expiresAt: { $lte: now }
+  };
+
+  const updated = await DownloadReservation.findOneAndUpdate(
+    filter,
+    {
+      $set: {
+        expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000)
+      }
+    },
+    { new: true }
+  );
+
+  if (updated) return updated;
+
+  try {
+    return await DownloadReservation.create({
+      userId,
+      videoId,
+      expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000)
+    });
+  } catch (error) {
+    if (error.code === 11000) return null;
+    throw error;
+  }
+};
+
+const releaseReservation = async (reservationId) => {
+  if (!reservationId) return;
+
+  await DownloadReservation.findByIdAndDelete(reservationId);
+};
+
 export const downloadVideo = async (req, res) => {
   let downloadRecord;
   let dailyQuota;
   let monthlyQuota;
+  let reservation;
 
   try {
     const { videoId } = req.params;
@@ -141,17 +179,28 @@ export const downloadVideo = async (req, res) => {
     const keys = getPeriodKeys(now);
     const duplicateSince = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
+    reservation = await acquireReservation(userId, videoId, now);
+
+    if (!reservation) {
+      return res.status(409).json({
+        message: "A download for this video is already active or was recently completed."
+      });
+    }
+
     const duplicate = await Download.findOne({
       userId,
       videoId,
       status: { $in: ["pending", "completed"] },
       downloadedAt: { $gte: duplicateSince },
-      countsTowardQuota: true,
+      countsTowardQuota: true
     });
 
     if (duplicate) {
+      await releaseReservation(reservation._id);
+      reservation = null;
+
       return res.status(409).json({
-        message: "You have already downloaded this video within the last 24 hours.",
+        message: "You have already downloaded this video within the last 24 hours."
       });
     }
 
@@ -164,10 +213,13 @@ export const downloadVideo = async (req, res) => {
     });
 
     if (!dailyQuota) {
+      await releaseReservation(reservation._id);
+      reservation = null;
+
       return res.status(429).json({
         message: "Your daily download limit has been reached",
         dailyLimit: limits.daily,
-        dailyRemaining: 0,
+        dailyRemaining: 0
       });
     }
 
@@ -183,10 +235,13 @@ export const downloadVideo = async (req, res) => {
       await releaseQuota(dailyQuota._id);
       dailyQuota = null;
 
+      await releaseReservation(reservation._id);
+      reservation = null;
+
       return res.status(429).json({
         message: "Your monthly download limit has been reached",
         monthlyLimit: limits.monthly,
-        monthlyRemaining: 0,
+        monthlyRemaining: 0
       });
     }
 
@@ -249,6 +304,10 @@ export const downloadVideo = async (req, res) => {
 
     if (monthlyQuota) {
       await releaseQuota(monthlyQuota._id).catch(() => {});
+    }
+
+    if (reservation) {
+      await releaseReservation(reservation._id).catch(() => {});
     }
 
     if (!res.headersSent && !res.destroyed) {
